@@ -1,0 +1,180 @@
+import Foundation
+import AppKit
+import ImageIO
+
+// MARK: - Variant Model
+
+enum VariantKind: Int, Comparable, CaseIterable, Identifiable {
+    case original = 0
+    case x = 1
+    case u = 2
+
+    var id: Int { rawValue }
+
+    static func < (lhs: VariantKind, rhs: VariantKind) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    var badgeText: String {
+        switch self {
+        case .original: return "Original"
+        case .x: return "-X"
+        case .u: return "-U"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .original: return "Base / Original"
+        case .x: return "Upscaled (-X)"
+        case .u: return "Pro Upscaled (-U)"
+        }
+    }
+}
+
+struct ImageVariant: Identifiable, Hashable {
+    let url: URL
+    let filename: String
+    let baseKey: String
+    let kind: VariantKind
+    let fileSize: Int64
+    let pixelWidth: Int
+    let pixelHeight: Int
+
+    var id: URL { url }
+
+    var dimensionsText: String {
+        guard pixelWidth > 0 && pixelHeight > 0 else { return "—" }
+        return "\(pixelWidth) × \(pixelHeight)"
+    }
+
+    var megapixelsText: String {
+        guard pixelWidth > 0 && pixelHeight > 0 else { return "" }
+        let mp = Double(pixelWidth * pixelHeight) / 1_000_000.0
+        return String(format: "%.1f MP", mp)
+    }
+
+    var fileSizeText: String {
+        ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
+}
+
+struct ImageGroup: Identifiable, Hashable {
+    let baseKey: String
+    var variants: [ImageVariant] // sorted ascending by VariantKind (.original, .x, .u)
+
+    var id: String { baseKey }
+
+    /// Highest-precedence variant according to -U > -X > Original.
+    var preferredVariant: ImageVariant? {
+        variants.max(by: { $0.kind < $1.kind })
+    }
+
+    /// Default pair to show side by side:
+    /// - 3 variants (Orig, -X, -U): compare -X (left) vs -U (right)
+    /// - 2 variants: lower priority (left) vs higher priority (right)
+    /// - 1 variant: left = variant, right = nil
+    var defaultLeft: ImageVariant? {
+        guard !variants.isEmpty else { return nil }
+        if variants.count == 1 { return variants[0] }
+        return variants[variants.count - 2]
+    }
+
+    var defaultRight: ImageVariant? {
+        guard variants.count >= 2 else { return nil }
+        return variants[variants.count - 1]
+    }
+
+    var hasMultipleVariants: Bool {
+        variants.count >= 2
+    }
+}
+
+struct TrashedRecord {
+    let originalURL: URL
+    let trashedURL: URL
+    let filename: String
+}
+
+// MARK: - Image Scanner & Metadata Reader
+
+enum ImageScanner {
+    static let supportedExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "webp", "heic", "heif", "tif", "tiff"
+    ]
+
+    /// Parses filename stem according to repo precedence:
+    /// Only trailing "-U" or "-X" denotes an upscaled variant;
+    /// e.g. "yemen-press-briefing-Y-X.jpg" has base "yemen-press-briefing-Y" and kind .x.
+    static func parseName(_ filename: String) -> (baseKey: String, kind: VariantKind) {
+        let stem = (filename as NSString).deletingPathExtension
+        if stem.hasSuffix("-U") && stem.count > 2 {
+            return (String(stem.dropLast(2)), .u)
+        }
+        if stem.hasSuffix("-X") && stem.count > 2 {
+            return (String(stem.dropLast(2)), .x)
+        }
+        return (stem, .original)
+    }
+
+    static func readPixelDimensions(url: URL) -> (Int, Int) {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return (0, 0) }
+
+        var w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+        var h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+        if let orientation = props[kCGImagePropertyOrientation] as? Int,
+           [5, 6, 7, 8].contains(orientation) {
+            swap(&w, &h)
+        }
+        return (w, h)
+    }
+
+    static func scanFolder(_ folderURL: URL) -> [ImageGroup] {
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var grouped: [String: [ImageVariant]] = [:]
+
+        for url in contents {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true
+            else { continue }
+
+            let ext = url.pathExtension.lowercased()
+            guard supportedExtensions.contains(ext) else { continue }
+
+            let filename = url.lastPathComponent
+            let (baseKey, kind) = parseName(filename)
+            let fileSize = Int64(values.fileSize ?? 0)
+            let (w, h) = readPixelDimensions(url: url)
+
+            let variant = ImageVariant(
+                url: url,
+                filename: filename,
+                baseKey: baseKey,
+                kind: kind,
+                fileSize: fileSize,
+                pixelWidth: w,
+                pixelHeight: h
+            )
+            grouped[baseKey, default: []].append(variant)
+        }
+
+        return grouped.map { key, variants in
+            let sorted = variants.sorted { lhs, rhs in
+                if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+                return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+            }
+            return ImageGroup(baseKey: key, variants: sorted)
+        }
+        .sorted { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+    }
+}

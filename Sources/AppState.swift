@@ -1,0 +1,569 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Combine
+
+enum ViewMode: String, CaseIterable, Identifiable {
+    case sideBySide = "Side by Side"
+    case splitCurtain = "Split Curtain"
+
+    var id: String { rawValue }
+}
+
+enum FilterMode: String, CaseIterable, Identifiable {
+    case pairsOnly = "Comparable (2+)"
+    case allImages = "All Images"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+final class CompareViewModel: ObservableObject {
+    @Published var folderURL: URL?
+    @Published var allGroups: [ImageGroup] = []
+    @Published var filterMode: FilterMode = .pairsOnly
+    @Published var searchText: String = ""
+    @Published var selectedGroupID: String?
+
+    @Published var leftVariantURL: URL?
+    @Published var rightVariantURL: URL?
+
+    @Published var viewMode: ViewMode = .sideBySide
+    @Published var splitFraction: CGFloat = 0.5
+    @Published var showSidebar: Bool = true
+    @Published var confirmBeforeDelete: Bool = false
+
+    // Synchronized zoom & normalized pan (-0.5 ... 0.5 relative to displayed image size)
+    @Published var zoomScale: CGFloat = 1.0
+    @Published var panOffset: CGSize = .zero
+
+    // Loaded NSImages for current left/right panes
+    @Published var leftImage: NSImage?
+    @Published var rightImage: NSImage?
+    @Published var isLoadingFolder: Bool = false
+
+    // Undo / toast feedback
+    @Published var undoStack: [TrashedRecord] = []
+    @Published var toastMessage: String?
+    @Published var toastCanUndo: Bool = false
+    private var toastTask: Task<Void, Never>?
+
+    // Image cache (bounded by NSCache)
+    private let imageCache: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = 24
+        return cache
+    }()
+
+    private static let lastFolderKey = "ImageCompare.LastFolderPath"
+
+    init() {
+        restoreInitialFolder()
+    }
+
+    var filteredGroups: [ImageGroup] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allGroups.filter { group in
+            if filterMode == .pairsOnly && !group.hasMultipleVariants {
+                return false
+            }
+            if !query.isEmpty {
+                let matchesBase = group.baseKey.lowercased().contains(query)
+                let matchesFile = group.variants.contains { $0.filename.lowercased().contains(query) }
+                return matchesBase || matchesFile
+            }
+            return true
+        }
+    }
+
+    var currentIndex: Int? {
+        guard let id = selectedGroupID else { return nil }
+        return filteredGroups.firstIndex(where: { $0.id == id })
+    }
+
+    var currentGroup: ImageGroup? {
+        guard let idx = currentIndex else { return nil }
+        return filteredGroups[idx]
+    }
+
+    var leftVariant: ImageVariant? {
+        guard let group = currentGroup, let url = leftVariantURL else { return nil }
+        return group.variants.first(where: { $0.url == url })
+    }
+
+    var rightVariant: ImageVariant? {
+        guard let group = currentGroup, let url = rightVariantURL else { return nil }
+        return group.variants.first(where: { $0.url == url })
+    }
+
+    var comparableCount: Int {
+        allGroups.filter { $0.hasMultipleVariants }.count
+    }
+
+    var totalImageCount: Int {
+        allGroups.reduce(0) { $0 + $1.variants.count }
+    }
+
+    // MARK: - Folder Loading
+
+    private func restoreInitialFolder() {
+        let fm = FileManager.default
+        if let saved = UserDefaults.standard.string(forKey: Self.lastFolderKey),
+           fm.fileExists(atPath: saved) {
+            loadFolder(URL(fileURLWithPath: saved))
+            return
+        }
+
+        // Default to the Waikiki site's images/ directory if present nearby
+        let candidates = [
+            "/Volumes/Samsung X5 SSD/Projektek/Site/images",
+            URL(fileURLWithPath: Bundle.main.bundlePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("images").path
+        ]
+        for path in candidates where fm.fileExists(atPath: path) {
+            loadFolder(URL(fileURLWithPath: path))
+            return
+        }
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Folder"
+        panel.message = "Choose a folder containing images (and their -U / -X upscaled variants)."
+        if let current = folderURL {
+            panel.directoryURL = current
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            loadFolder(url)
+        }
+    }
+
+    func openDroppedURL(_ url: URL) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            loadFolder(url)
+        } else {
+            let folder = url.deletingLastPathComponent()
+            let (baseKey, _) = ImageScanner.parseName(url.lastPathComponent)
+            loadFolder(folder, focusBaseKey: baseKey)
+        }
+    }
+
+    func reloadCurrentFolder() {
+        guard let url = folderURL else { return }
+        let keepID = selectedGroupID
+        loadFolder(url, focusBaseKey: keepID)
+    }
+
+    func loadFolder(_ url: URL, focusBaseKey: String? = nil) {
+        folderURL = url
+        UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey)
+        isLoadingFolder = true
+        imageCache.removeAllObjects()
+
+        Task.detached(priority: .userInitiated) {
+            let groups = ImageScanner.scanFolder(url)
+            await MainActor.run {
+                self.allGroups = groups
+                self.isLoadingFolder = false
+
+                // If folder has no pairs at all, switch to All Images automatically so the user sees images
+                if self.filterMode == .pairsOnly && !groups.contains(where: { $0.hasMultipleVariants }) && !groups.isEmpty {
+                    self.filterMode = .allImages
+                }
+
+                let list = self.filteredGroups
+                if let focus = focusBaseKey, list.contains(where: { $0.id == focus }) {
+                    self.selectGroup(id: focus)
+                } else if let first = list.first {
+                    self.selectGroup(id: first.id)
+                } else {
+                    self.selectedGroupID = nil
+                    self.leftVariantURL = nil
+                    self.rightVariantURL = nil
+                    self.leftImage = nil
+                    self.rightImage = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - Selection & Navigation
+
+    func selectGroup(id: String) {
+        selectedGroupID = id
+        resetZoomAndPan()
+        if let group = allGroups.first(where: { $0.id == id }) {
+            leftVariantURL = group.defaultLeft?.url
+            rightVariantURL = group.defaultRight?.url
+            loadCurrentImages()
+            preloadAdjacentGroups()
+        } else {
+            leftVariantURL = nil
+            rightVariantURL = nil
+            leftImage = nil
+            rightImage = nil
+        }
+    }
+
+    func ensureValidSelectionAfterFilterChange() {
+        let list = filteredGroups
+        if let id = selectedGroupID, list.contains(where: { $0.id == id }) {
+            return
+        }
+        if let first = list.first {
+            selectGroup(id: first.id)
+        } else {
+            selectedGroupID = nil
+            leftVariantURL = nil
+            rightVariantURL = nil
+            leftImage = nil
+            rightImage = nil
+        }
+    }
+
+    func goNext() {
+        let list = filteredGroups
+        guard !list.isEmpty else { return }
+        if let idx = currentIndex {
+            let nextIdx = min(idx + 1, list.count - 1)
+            if nextIdx != idx {
+                selectGroup(id: list[nextIdx].id)
+            }
+        } else {
+            selectGroup(id: list[0].id)
+        }
+    }
+
+    func goPrevious() {
+        let list = filteredGroups
+        guard !list.isEmpty else { return }
+        if let idx = currentIndex {
+            let prevIdx = max(idx - 1, 0)
+            if prevIdx != idx {
+                selectGroup(id: list[prevIdx].id)
+            }
+        } else {
+            selectGroup(id: list[0].id)
+        }
+    }
+
+    func setLeftVariant(_ variant: ImageVariant) {
+        leftVariantURL = variant.url
+        loadCurrentImages()
+    }
+
+    func setRightVariant(_ variant: ImageVariant) {
+        rightVariantURL = variant.url
+        loadCurrentImages()
+    }
+
+    func swapPanes() {
+        guard leftVariantURL != nil || rightVariantURL != nil else { return }
+        swap(&leftVariantURL, &rightVariantURL)
+        swap(&leftImage, &rightImage)
+    }
+
+    // MARK: - Zoom & Pan
+
+    func resetZoomAndPan() {
+        zoomScale = 1.0
+        panOffset = .zero
+    }
+
+    func zoomIn() {
+        zoomScale = min(zoomScale * 1.4, 12.0)
+    }
+
+    func zoomOut() {
+        let next = zoomScale / 1.4
+        if next <= 1.02 {
+            resetZoomAndPan()
+        } else {
+            zoomScale = next
+        }
+    }
+
+    func setZoom(_ value: CGFloat) {
+        let clamped = max(1.0, min(value, 12.0))
+        zoomScale = clamped
+        if clamped <= 1.01 {
+            panOffset = .zero
+        }
+    }
+
+    // MARK: - Deletion (Move to Trash) & Undo
+
+    func deleteVariant(_ variant: ImageVariant) {
+        if confirmBeforeDelete {
+            let alert = NSAlert()
+            alert.messageText = "Move \"\(variant.filename)\" to Trash?"
+            alert.informativeText = "\(variant.kind.descriptionText) • \(variant.dimensionsText) • \(variant.fileSizeText)\n\nYou can still undo with ⌘Z or restore it from the Trash."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Move to Trash")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+
+        let previousFiltered = filteredGroups
+        let previousIndex = currentIndex ?? 0
+
+        var trashedURL: NSURL?
+        do {
+            try FileManager.default.trashItem(at: variant.url, resultingItemURL: &trashedURL)
+        } catch {
+            showToast("Failed to trash \(variant.filename): \(error.localizedDescription)", canUndo: false)
+            return
+        }
+
+        if let resulting = trashedURL as URL? {
+            undoStack.append(TrashedRecord(
+                originalURL: variant.url,
+                trashedURL: resulting,
+                filename: variant.filename
+            ))
+        }
+        imageCache.removeObject(forKey: variant.url as NSURL)
+
+        // Update in-memory groups
+        if let gIdx = allGroups.firstIndex(where: { $0.id == variant.baseKey }) {
+            allGroups[gIdx].variants.removeAll(where: { $0.url == variant.url })
+            if allGroups[gIdx].variants.isEmpty {
+                allGroups.remove(at: gIdx)
+            }
+        }
+
+        // Keep selection smooth: stay on group if still visible in current filter, otherwise move to next item at same index
+        let newFiltered = filteredGroups
+        if let group = newFiltered.first(where: { $0.id == variant.baseKey }) {
+            // Re-pick left/right if the deleted variant was shown
+            if leftVariantURL == variant.url || rightVariantURL == variant.url {
+                leftVariantURL = group.defaultLeft?.url
+                rightVariantURL = group.defaultRight?.url
+            }
+            loadCurrentImages()
+        } else if !newFiltered.isEmpty {
+            let targetIndex = min(previousIndex, newFiltered.count - 1)
+            selectGroup(id: newFiltered[targetIndex].id)
+        } else {
+            selectedGroupID = nil
+            leftVariantURL = nil
+            rightVariantURL = nil
+            leftImage = nil
+            rightImage = nil
+            _ = previousFiltered
+        }
+
+        showToast("Moved \"\(variant.filename)\" to Trash", canUndo: true)
+    }
+
+    func deleteLeft() {
+        guard let v = leftVariant else { return }
+        deleteVariant(v)
+    }
+
+    func deleteRight() {
+        guard let v = rightVariant else { return }
+        deleteVariant(v)
+    }
+
+    func keepPreferredAndTrashOthers() {
+        guard let group = currentGroup,
+              let preferred = group.preferredVariant,
+              group.variants.count >= 2 else { return }
+
+        let toDelete = group.variants.filter { $0.url != preferred.url }
+        if confirmBeforeDelete {
+            let names = toDelete.map { $0.filename }.joined(separator: "\n")
+            let alert = NSAlert()
+            alert.messageText = "Keep \"\(preferred.filename)\" and trash \(toDelete.count) other variant(s)?"
+            alert.informativeText = names
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Move Others to Trash")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+
+        let previousIndex = currentIndex ?? 0
+        var trashedCount = 0
+
+        for v in toDelete {
+            var trashedURL: NSURL?
+            if (try? FileManager.default.trashItem(at: v.url, resultingItemURL: &trashedURL)) != nil {
+                if let resulting = trashedURL as URL? {
+                    undoStack.append(TrashedRecord(originalURL: v.url, trashedURL: resulting, filename: v.filename))
+                }
+                imageCache.removeObject(forKey: v.url as NSURL)
+                trashedCount += 1
+            }
+        }
+
+        if let gIdx = allGroups.firstIndex(where: { $0.id == group.id }) {
+            allGroups[gIdx].variants = [preferred]
+        }
+
+        let newFiltered = filteredGroups
+        if newFiltered.contains(where: { $0.id == group.id }) {
+            leftVariantURL = preferred.url
+            rightVariantURL = nil
+            loadCurrentImages()
+        } else if !newFiltered.isEmpty {
+            selectGroup(id: newFiltered[min(previousIndex, newFiltered.count - 1)].id)
+        } else {
+            selectedGroupID = nil
+            leftVariantURL = nil
+            rightVariantURL = nil
+            leftImage = nil
+            rightImage = nil
+        }
+
+        showToast("Kept \(preferred.kind.badgeText), moved \(trashedCount) variant(s) to Trash", canUndo: true)
+    }
+
+    func undoLastDelete() {
+        guard let record = undoStack.popLast() else { return }
+        do {
+            try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
+        } catch {
+            showToast("Could not restore \(record.filename): \(error.localizedDescription)", canUndo: false)
+            return
+        }
+
+        let (baseKey, kind) = ImageScanner.parseName(record.filename)
+        let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
+        let restored = ImageVariant(
+            url: record.originalURL,
+            filename: record.filename,
+            baseKey: baseKey,
+            kind: kind,
+            fileSize: Int64(size),
+            pixelWidth: w,
+            pixelHeight: h
+        )
+
+        if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
+            if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
+                allGroups[idx].variants.append(restored)
+                allGroups[idx].variants.sort { $0.kind < $1.kind }
+            }
+        } else {
+            allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
+            allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+        }
+
+        if filteredGroups.contains(where: { $0.id == baseKey }) {
+            selectGroup(id: baseKey)
+        }
+        showToast("Restored \"\(record.filename)\"", canUndo: !undoStack.isEmpty)
+    }
+
+    func revealInFinder(_ variant: ImageVariant) {
+        NSWorkspace.shared.activateFileViewerSelecting([variant.url])
+    }
+
+    // MARK: - Async Image Loading & Preloading
+
+    private func loadCurrentImages() {
+        let targetLeft = leftVariantURL
+        let targetRight = rightVariantURL
+
+        if let u = targetLeft, let cached = imageCache.object(forKey: u as NSURL) {
+            leftImage = cached
+        } else {
+            leftImage = nil
+        }
+
+        if let u = targetRight, let cached = imageCache.object(forKey: u as NSURL) {
+            rightImage = cached
+        } else {
+            rightImage = nil
+        }
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            let loadedLeft = targetLeft.flatMap { Self.decodeImage(at: $0) }
+            let loadedRight = targetRight.flatMap { Self.decodeImage(at: $0) }
+
+            await MainActor.run {
+                if let u = targetLeft, let img = loadedLeft {
+                    self.imageCache.setObject(img, forKey: u as NSURL)
+                    if self.leftVariantURL == u { self.leftImage = img }
+                }
+                if let u = targetRight, let img = loadedRight {
+                    self.imageCache.setObject(img, forKey: u as NSURL)
+                    if self.rightVariantURL == u { self.rightImage = img }
+                }
+            }
+        }
+    }
+
+    private func preloadAdjacentGroups() {
+        let list = filteredGroups
+        guard let idx = currentIndex else { return }
+        var urlsToWarm: [URL] = []
+        for offset in [1, -1] {
+            let neighbor = idx + offset
+            if neighbor >= 0 && neighbor < list.count {
+                let g = list[neighbor]
+                if let l = g.defaultLeft?.url, imageCache.object(forKey: l as NSURL) == nil {
+                    urlsToWarm.append(l)
+                }
+                if let r = g.defaultRight?.url, imageCache.object(forKey: r as NSURL) == nil {
+                    urlsToWarm.append(r)
+                }
+            }
+        }
+        guard !urlsToWarm.isEmpty else { return }
+
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            for u in urlsToWarm {
+                if let img = Self.decodeImage(at: u) {
+                    await MainActor.run {
+                        self.imageCache.setObject(img, forKey: u as NSURL)
+                    }
+                }
+            }
+        }
+    }
+
+    nonisolated private static func decodeImage(at url: URL) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return NSImage(contentsOf: url)
+        }
+        // Apply EXIF orientation automatically when decoding
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 6000
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        }
+        return NSImage(contentsOf: url)
+    }
+
+    // MARK: - Toast
+
+    private func showToast(_ message: String, canUndo: Bool) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastCanUndo = canUndo
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(4.5))
+            if !Task.isCancelled {
+                toastMessage = nil
+                toastCanUndo = false
+            }
+        }
+    }
+}
