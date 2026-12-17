@@ -18,6 +18,14 @@ enum VariantKind: Int, Comparable, CaseIterable, Identifiable {
     var badgeText: String {
         switch self {
         case .original: return "Original"
+        case .x: return "X"
+        case .u: return "U"
+        }
+    }
+
+    var filenameSuffix: String {
+        switch self {
+        case .original: return ""
         case .x: return "-X"
         case .u: return "-U"
         }
@@ -26,8 +34,8 @@ enum VariantKind: Int, Comparable, CaseIterable, Identifiable {
     var descriptionText: String {
         switch self {
         case .original: return "Base / Original"
-        case .x: return "Upscaled (-X)"
-        case .u: return "Pro Upscaled (-U)"
+        case .x: return "Upscaled (X)"
+        case .u: return "Pro Upscaled (U)"
         }
     }
 }
@@ -166,8 +174,10 @@ struct TrashedRecord {
     let filename: String
 }
 
-struct TrashedBatch {
-    let records: [TrashedRecord]
+enum UndoAction {
+    case trash([TrashedRecord])
+    case rename(from: URL, to: URL, groupID: String)
+    case swap(firstFrom: URL, firstTo: URL, secondFrom: URL, secondTo: URL, groupID: String)
 }
 
 // MARK: - Image Scanner & Metadata Reader

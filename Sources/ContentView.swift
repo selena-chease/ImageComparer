@@ -70,7 +70,7 @@ struct ContentView: View {
         if vm.folderURL != nil {
             return "\(vm.comparableCount) comparable pairs • \(vm.totalImageCount) files"
         }
-        return "Side-by-side -U / -X Image Reviewer"
+        return "Side-by-side U / X Image Reviewer"
     }
 
     // MARK: - Sidebar
@@ -198,6 +198,9 @@ struct ContentView: View {
                             panOffset: vm.panOffset,
                             deleteShortcutHint: "⌘1",
                             onSelectVariant: { vm.setLeftVariant($0) },
+                            onChangeType: { kind in
+                                if let v = vm.leftVariant { vm.changeVariantType(v, to: kind) }
+                            },
                             onDelete: { vm.deleteLeft() },
                             onReveal: { if let v = vm.leftVariant { vm.revealInFinder(v) } },
                             onZoomBy: { vm.setZoom(vm.zoomScale * $0) },
@@ -216,6 +219,9 @@ struct ContentView: View {
                             panOffset: vm.panOffset,
                             deleteShortcutHint: "⌘2",
                             onSelectVariant: { vm.setRightVariant($0) },
+                            onChangeType: { kind in
+                                if let v = vm.rightVariant { vm.changeVariantType(v, to: kind) }
+                            },
                             onDelete: { vm.deleteRight() },
                             onReveal: { if let v = vm.rightVariant { vm.revealInFinder(v) } },
                             onZoomBy: { vm.setZoom(vm.zoomScale * $0) },
@@ -234,6 +240,12 @@ struct ContentView: View {
                         zoomScale: vm.zoomScale,
                         panOffset: vm.panOffset,
                         splitFraction: $vm.splitFraction,
+                        onChangeLeftType: { kind in
+                            if let v = vm.leftVariant { vm.changeVariantType(v, to: kind) }
+                        },
+                        onChangeRightType: { kind in
+                            if let v = vm.rightVariant { vm.changeVariantType(v, to: kind) }
+                        },
                         onDeleteLeft: { vm.deleteLeft() },
                         onDeleteRight: { vm.deleteRight() },
                         onZoomBy: { vm.setZoom(vm.zoomScale * $0) },
@@ -260,6 +272,17 @@ struct ContentView: View {
 
             Spacer()
 
+            if vm.canSwapTypes {
+                Button {
+                    vm.swapTypes()
+                } label: {
+                    Label("Swap Types", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Swap the variant types (filenames) of the Left and Right images (⇧⌘T)")
+            }
+
             if vm.canDeleteBoth {
                 Button(role: .destructive) {
                     vm.deleteBoth()
@@ -281,7 +304,7 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
                 .controlSize(.small)
-                .help("Keep highest-precedence variant (-U > -X > Original) and move others to Trash (⌘K)")
+                .help("Keep highest-precedence variant (U > X > Original) and move others to Trash (⌘K)")
             }
 
             Divider().frame(height: 18)
@@ -319,9 +342,9 @@ struct ContentView: View {
             Image(systemName: "rectangle.split.2x1")
                 .font(.system(size: 48))
                 .foregroundStyle(.secondary)
-            Text("Compare Original, -X, and -U Images")
+            Text("Compare Original, X, and U Images")
                 .font(.title2.weight(.semibold))
-            Text("Open or drop a folder to automatically pair images using -U > -X > Original precedence.")
+            Text("Open or drop a folder to automatically pair images using U > X > Original precedence.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

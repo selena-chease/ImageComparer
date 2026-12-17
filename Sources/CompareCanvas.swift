@@ -94,6 +94,7 @@ struct ImagePaneView: View {
     let deleteShortcutHint: String
 
     let onSelectVariant: (ImageVariant) -> Void
+    let onChangeType: (VariantKind) -> Void
     let onDelete: () -> Void
     let onReveal: () -> Void
     let onZoomBy: (CGFloat) -> Void
@@ -151,7 +152,7 @@ struct ImagePaneView: View {
 
             Spacer()
 
-            if variant != nil {
+            if let v = variant {
                 Button {
                     onReveal()
                 } label: {
@@ -160,6 +161,32 @@ struct ImagePaneView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Reveal in Finder")
+
+                Button {
+                    onChangeType(.u)
+                } label: {
+                    Text("Change to U")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(.teal)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(v.kind == .u)
+                .help("Rename this file to U variant")
+
+                Button {
+                    onChangeType(.x)
+                } label: {
+                    Text("Change to X")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(v.kind == .x)
+                .help("Rename this file to X variant")
 
                 Button(role: .destructive) {
                     onDelete()
@@ -170,6 +197,7 @@ struct ImagePaneView: View {
                 .buttonStyle(.bordered)
                 .tint(.red)
                 .controlSize(.small)
+                .fixedSize()
                 .help("Move this variant to Trash (\(deleteShortcutHint))")
             }
         }
@@ -304,6 +332,8 @@ struct SplitCurtainView: View {
     let panOffset: CGSize
     @Binding var splitFraction: CGFloat
 
+    let onChangeLeftType: (VariantKind) -> Void
+    let onChangeRightType: (VariantKind) -> Void
     let onDeleteLeft: () -> Void
     let onDeleteRight: () -> Void
     let onZoomBy: (CGFloat) -> Void
@@ -323,6 +353,32 @@ struct SplitCurtainView: View {
                             .font(.caption.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
+                        Button {
+                            onChangeLeftType(.u)
+                        } label: {
+                            Text("Change to U")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.teal)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(l.kind == .u)
+                        .help("Rename left file to U variant")
+
+                        Button {
+                            onChangeLeftType(.x)
+                        } label: {
+                            Text("Change to X")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.indigo)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(l.kind == .x)
+                        .help("Rename left file to X variant")
+
                         Button(role: .destructive, action: onDeleteLeft) {
                             Label("Trash ⌘1", systemImage: "trash")
                                 .font(.caption)
@@ -330,6 +386,7 @@ struct SplitCurtainView: View {
                         .buttonStyle(.bordered)
                         .tint(.red)
                         .controlSize(.small)
+                        .fixedSize()
                     }
                 }
                 Spacer()
@@ -342,6 +399,34 @@ struct SplitCurtainView: View {
                         .buttonStyle(.bordered)
                         .tint(.red)
                         .controlSize(.small)
+                        .fixedSize()
+
+                        Button {
+                            onChangeRightType(.u)
+                        } label: {
+                            Text("Change to U")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.teal)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(r.kind == .u)
+                        .help("Rename right file to U variant")
+
+                        Button {
+                            onChangeRightType(.x)
+                        } label: {
+                            Text("Change to X")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.indigo)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .disabled(r.kind == .x)
+                        .help("Rename right file to X variant")
+
                         Text(variantSummary(r))
                             .font(.caption.monospaced())
                             .lineLimit(1)

@@ -14,9 +14,10 @@ A lightweight, native SwiftUI + AppKit macOS app (`ImageCompare.app`) for quickl
 - **Synchronized Zoom & Pan**
   - Zoom up to 12× using trackpad pinch, `⌥`/`⌘` + scroll wheel, toolbar/menu shortcuts, or double-click (toggles 2.5× / Fit).
   - Pan smoothly with click-and-drag or two-finger scroll—zoom and pan stay locked across both panes.
-- **Safe Curation & Undo**
+- **Safe Curation, Type Renaming & Undo**
+  - Rename a displayed image directly to **U** or **X** (`Change to U` / `Change to X`), or **Swap Types** (`⇧⌘T`) between the Left and Right variants safely on disk.
   - Move the left variant (`⌘1`), right variant (`⌘2`), both displayed variants (`⌘3`), or all non-preferred variants (`⌘K`) directly to the macOS Trash—never permanent deletion.
-  - Instant **Undo (`⌘Z`)** restores trashed files back to their original location and group, with an optional **Confirm Trash** toolbar toggle.
+  - Instant **Undo (`⌘Z`)** restores trashed files and reverses type renames/swaps, with an optional **Confirm Trash** toolbar toggle.
 - **Fast Workflow**
   - Filter by **Comparable** pairs or **All Images**, plus live filename search.
   - Background decoding with EXIF orientation support, bounded image caching, and automatic preloading of adjacent groups.
@@ -70,11 +71,12 @@ open -a ./ImageCompare.app /path/to/images
 | Quick Zoom (2.5× / Fit) | Double-click canvas |
 | Smooth Zoom | Pinch or `⌥` / `⌘` + Scroll |
 | Pan (when zoomed) | Drag or two-finger scroll |
+| Swap Left & Right Types | `⇧⌘T` |
 | Move Left Variant to Trash | `⌘1` |
 | Move Right Variant to Trash | `⌘2` |
 | Move Both Variants to Trash | `⌘3` |
-| Keep Preferred (`-U > -X > Original`) & Trash Others | `⌘K` |
-| Undo Trash | `⌘Z` |
+| Keep Preferred (U > X > Original) & Trash Others | `⌘K` |
+| Undo (Trash / Rename / Swap) | `⌘Z` |
 
 ## Project Structure
 

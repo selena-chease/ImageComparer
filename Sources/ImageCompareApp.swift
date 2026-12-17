@@ -69,7 +69,7 @@ struct ImageCompareApp: App {
             }
 
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo Trash") {
+                Button("Undo") {
                     vm.undoLastDelete()
                 }
                 .keyboardShortcut("z", modifiers: .command)
@@ -135,7 +135,13 @@ struct ImageCompareApp: App {
 
                 Divider()
 
-                Button("Keep Preferred (-U > -X > Original) & Trash Others") {
+                Button("Swap Left & Right Types") {
+                    vm.swapTypes()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(!vm.canSwapTypes)
+
+                Button("Keep Preferred (U > X > Original) & Trash Others") {
                     vm.keepPreferredAndTrashOthers()
                 }
                 .keyboardShortcut("k", modifiers: .command)

@@ -43,7 +43,7 @@ final class CompareViewModel: ObservableObject {
     @Published var isLoadingFolder: Bool = false
 
     // Undo / toast feedback
-    @Published var undoStack: [TrashedBatch] = []
+    @Published var undoStack: [UndoAction] = []
     @Published var toastMessage: String?
     @Published var toastCanUndo: Bool = false
     private var toastTask: Task<Void, Never>?
@@ -101,6 +101,11 @@ final class CompareViewModel: ObservableObject {
         return left.url != right.url
     }
 
+    var canSwapTypes: Bool {
+        guard let left = leftVariant, let right = rightVariant else { return false }
+        return left.url != right.url && left.kind != right.kind
+    }
+
     var comparableCount: Int {
         allGroups.filter { $0.hasMultipleVariants }.count
     }
@@ -140,7 +145,7 @@ final class CompareViewModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Open Folder"
-        panel.message = "Choose a folder containing images (and their -U / -X upscaled variants)."
+        panel.message = "Choose a folder containing images (and their U / X upscaled variants)."
         if let current = folderURL {
             panel.directoryURL = current
         }
@@ -329,7 +334,7 @@ final class CompareViewModel: ObservableObject {
         }
 
         if let resulting = trashedURL as URL? {
-            undoStack.append(TrashedBatch(records: [
+            undoStack.append(.trash([
                 TrashedRecord(
                     originalURL: variant.url,
                     trashedURL: resulting,
@@ -419,7 +424,7 @@ final class CompareViewModel: ObservableObject {
 
         guard !trashedURLs.isEmpty else { return }
         if !batchRecords.isEmpty {
-            undoStack.append(TrashedBatch(records: batchRecords))
+            undoStack.append(.trash(batchRecords))
         }
 
         if let gIdx = allGroups.firstIndex(where: { $0.id == group.id }) {
@@ -481,7 +486,7 @@ final class CompareViewModel: ObservableObject {
         }
 
         if !batchRecords.isEmpty {
-            undoStack.append(TrashedBatch(records: batchRecords))
+            undoStack.append(.trash(batchRecords))
         }
 
         if let gIdx = allGroups.firstIndex(where: { $0.id == group.id }) {
@@ -506,54 +511,286 @@ final class CompareViewModel: ObservableObject {
         showToast("Kept \(preferred.kind.badgeText), moved \(trashedCount) variant(s) to Trash", canUndo: true)
     }
 
-    func undoLastDelete() {
-        guard let batch = undoStack.popLast() else { return }
-        var restoredRecords: [TrashedRecord] = []
-        var lastBaseKey: String?
+    // MARK: - Type Renaming & Swapping
 
-        for record in batch.records {
-            do {
-                try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
-            } catch {
-                showToast("Could not restore \(record.filename): \(error.localizedDescription)", canUndo: false)
-                continue
-            }
+    private func targetURL(for variant: ImageVariant, kind: VariantKind) -> URL {
+        let dir = variant.url.deletingLastPathComponent()
+        let ext = variant.url.pathExtension
+        let stem = "\(variant.baseKey)\(kind.filenameSuffix)"
+        let filename = ext.isEmpty ? stem : "\(stem).\(ext)"
+        return dir.appendingPathComponent(filename)
+    }
 
-            let (baseKey, kind) = ImageScanner.parseName(record.filename)
-            let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
-            let restored = ImageVariant(
-                url: record.originalURL,
-                filename: record.filename,
-                baseKey: baseKey,
-                kind: kind,
-                fileSize: Int64(size),
-                pixelWidth: w,
-                pixelHeight: h
+    func changeVariantType(_ variant: ImageVariant, to targetKind: VariantKind) {
+        guard variant.kind != targetKind else { return }
+
+        let destURL = targetURL(for: variant, kind: targetKind)
+        let fm = FileManager.default
+
+        if destURL != variant.url && fm.fileExists(atPath: destURL.path) {
+            showToast("\"\(destURL.lastPathComponent)\" already exists — use Swap Types to exchange", canUndo: false)
+            return
+        }
+
+        do {
+            try fm.moveItem(at: variant.url, to: destURL)
+        } catch {
+            showToast("Failed to rename \(variant.filename): \(error.localizedDescription)", canUndo: false)
+            return
+        }
+
+        applyInMemoryRename(from: variant.url, to: destURL, groupID: variant.baseKey)
+        undoStack.append(.rename(from: variant.url, to: destURL, groupID: variant.baseKey))
+        showToast("Changed to \(targetKind.badgeText): \"\(destURL.lastPathComponent)\"", canUndo: true)
+    }
+
+    func swapTypes() {
+        guard let group = currentGroup,
+              let left = leftVariant,
+              let right = rightVariant,
+              left.url != right.url,
+              left.kind != right.kind else { return }
+
+        let newLeftURL = targetURL(for: left, kind: right.kind)
+        let newRightURL = targetURL(for: right, kind: left.kind)
+        let fm = FileManager.default
+
+        if newLeftURL == newRightURL {
+            showToast("Cannot swap types: both files would have the same name", canUndo: false)
+            return
+        }
+        if newLeftURL != right.url && fm.fileExists(atPath: newLeftURL.path) {
+            showToast("Cannot swap: \"\(newLeftURL.lastPathComponent)\" already exists", canUndo: false)
+            return
+        }
+        if newRightURL != left.url && fm.fileExists(atPath: newRightURL.path) {
+            showToast("Cannot swap: \"\(newRightURL.lastPathComponent)\" already exists", canUndo: false)
+            return
+        }
+
+        do {
+            try performSafeSwapOnDisk(
+                firstFrom: left.url,
+                firstTo: newLeftURL,
+                secondFrom: right.url,
+                secondTo: newRightURL
             )
+        } catch {
+            showToast("Failed to swap types: \(error.localizedDescription)", canUndo: false)
+            return
+        }
 
-            if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
-                if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
-                    allGroups[idx].variants.append(restored)
-                    allGroups[idx].variants.sort { $0.kind < $1.kind }
+        applyInMemorySwap(
+            firstFrom: left.url,
+            firstTo: newLeftURL,
+            secondFrom: right.url,
+            secondTo: newRightURL,
+            groupID: group.id
+        )
+        undoStack.append(.swap(
+            firstFrom: left.url,
+            firstTo: newLeftURL,
+            secondFrom: right.url,
+            secondTo: newRightURL,
+            groupID: group.id
+        ))
+        showToast("Swapped types: \(left.kind.badgeText) ↔ \(right.kind.badgeText)", canUndo: true)
+    }
+
+    private func performSafeSwapOnDisk(firstFrom: URL, firstTo: URL, secondFrom: URL, secondTo: URL) throws {
+        let fm = FileManager.default
+        let dir = firstFrom.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".imagecompare-swap-\(UUID().uuidString).tmp")
+
+        try fm.moveItem(at: firstFrom, to: tempURL)
+        do {
+            try fm.moveItem(at: secondFrom, to: secondTo)
+        } catch {
+            try? fm.moveItem(at: tempURL, to: firstFrom)
+            throw error
+        }
+        do {
+            try fm.moveItem(at: tempURL, to: firstTo)
+        } catch {
+            try? fm.moveItem(at: secondTo, to: secondFrom)
+            try? fm.moveItem(at: tempURL, to: firstFrom)
+            throw error
+        }
+    }
+
+    private func applyInMemoryRename(from oldURL: URL, to newURL: URL, groupID: String) {
+        if let cached = imageCache.object(forKey: oldURL as NSURL) {
+            imageCache.removeObject(forKey: oldURL as NSURL)
+            imageCache.setObject(cached, forKey: newURL as NSURL)
+        }
+
+        let newFilename = newURL.lastPathComponent
+        let (newBaseKey, newKind) = ImageScanner.parseName(newFilename)
+
+        if let gIdx = allGroups.firstIndex(where: { $0.id == groupID }),
+           let vIdx = allGroups[gIdx].variants.firstIndex(where: { $0.url == oldURL }) {
+            let old = allGroups[gIdx].variants[vIdx]
+            allGroups[gIdx].variants[vIdx] = ImageVariant(
+                url: newURL,
+                filename: newFilename,
+                baseKey: newBaseKey,
+                kind: newKind,
+                fileSize: old.fileSize,
+                pixelWidth: old.pixelWidth,
+                pixelHeight: old.pixelHeight
+            )
+            allGroups[gIdx].variants.sort { lhs, rhs in
+                if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+                return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+            }
+        }
+
+        if leftVariantURL == oldURL { leftVariantURL = newURL }
+        if rightVariantURL == oldURL { rightVariantURL = newURL }
+    }
+
+    private func applyInMemorySwap(firstFrom: URL, firstTo: URL, secondFrom: URL, secondTo: URL, groupID: String) {
+        let cachedFirst = imageCache.object(forKey: firstFrom as NSURL)
+        let cachedSecond = imageCache.object(forKey: secondFrom as NSURL)
+        imageCache.removeObject(forKey: firstFrom as NSURL)
+        imageCache.removeObject(forKey: secondFrom as NSURL)
+        if let cachedFirst { imageCache.setObject(cachedFirst, forKey: firstTo as NSURL) }
+        if let cachedSecond { imageCache.setObject(cachedSecond, forKey: secondTo as NSURL) }
+
+        if let gIdx = allGroups.firstIndex(where: { $0.id == groupID }) {
+            let oldFirst = allGroups[gIdx].variants.first(where: { $0.url == firstFrom })
+            let oldSecond = allGroups[gIdx].variants.first(where: { $0.url == secondFrom })
+
+            if let oldFirst, let idx = allGroups[gIdx].variants.firstIndex(where: { $0.url == firstFrom }) {
+                let name = firstTo.lastPathComponent
+                let (baseKey, kind) = ImageScanner.parseName(name)
+                allGroups[gIdx].variants[idx] = ImageVariant(
+                    url: firstTo,
+                    filename: name,
+                    baseKey: baseKey,
+                    kind: kind,
+                    fileSize: oldFirst.fileSize,
+                    pixelWidth: oldFirst.pixelWidth,
+                    pixelHeight: oldFirst.pixelHeight
+                )
+            }
+            if let oldSecond, let idx = allGroups[gIdx].variants.firstIndex(where: { $0.url == secondFrom }) {
+                let name = secondTo.lastPathComponent
+                let (baseKey, kind) = ImageScanner.parseName(name)
+                allGroups[gIdx].variants[idx] = ImageVariant(
+                    url: secondTo,
+                    filename: name,
+                    baseKey: baseKey,
+                    kind: kind,
+                    fileSize: oldSecond.fileSize,
+                    pixelWidth: oldSecond.pixelWidth,
+                    pixelHeight: oldSecond.pixelHeight
+                )
+            }
+            allGroups[gIdx].variants.sort { lhs, rhs in
+                if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+                return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
+            }
+        }
+
+        let oldLeft = leftVariantURL
+        let oldRight = rightVariantURL
+        if oldLeft == firstFrom { leftVariantURL = firstTo }
+        else if oldLeft == secondFrom { leftVariantURL = secondTo }
+
+        if oldRight == firstFrom { rightVariantURL = firstTo }
+        else if oldRight == secondFrom { rightVariantURL = secondTo }
+    }
+
+    func undoLastDelete() {
+        guard let action = undoStack.popLast() else { return }
+
+        switch action {
+        case .trash(let records):
+            var restoredRecords: [TrashedRecord] = []
+            var lastBaseKey: String?
+
+            for record in records {
+                do {
+                    try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
+                } catch {
+                    showToast("Could not restore \(record.filename): \(error.localizedDescription)", canUndo: false)
+                    continue
                 }
-            } else {
-                allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
-                allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+
+                let (baseKey, kind) = ImageScanner.parseName(record.filename)
+                let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
+                let restored = ImageVariant(
+                    url: record.originalURL,
+                    filename: record.filename,
+                    baseKey: baseKey,
+                    kind: kind,
+                    fileSize: Int64(size),
+                    pixelWidth: w,
+                    pixelHeight: h
+                )
+
+                if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
+                    if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
+                        allGroups[idx].variants.append(restored)
+                        allGroups[idx].variants.sort { $0.kind < $1.kind }
+                    }
+                } else {
+                    allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
+                    allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+                }
+
+                restoredRecords.append(record)
+                lastBaseKey = baseKey
             }
 
-            restoredRecords.append(record)
-            lastBaseKey = baseKey
-        }
+            if let baseKey = lastBaseKey, filteredGroups.contains(where: { $0.id == baseKey }) {
+                selectGroup(id: baseKey)
+            }
 
-        if let baseKey = lastBaseKey, filteredGroups.contains(where: { $0.id == baseKey }) {
-            selectGroup(id: baseKey)
-        }
+            if restoredRecords.count == 1, let first = restoredRecords.first {
+                showToast("Restored \"\(first.filename)\"", canUndo: !undoStack.isEmpty)
+            } else if restoredRecords.count > 1 {
+                showToast("Restored \(restoredRecords.count) files", canUndo: !undoStack.isEmpty)
+            }
 
-        if restoredRecords.count == 1, let first = restoredRecords.first {
-            showToast("Restored \"\(first.filename)\"", canUndo: !undoStack.isEmpty)
-        } else if restoredRecords.count > 1 {
-            showToast("Restored \(restoredRecords.count) files", canUndo: !undoStack.isEmpty)
+        case .rename(let from, let to, let groupID):
+            do {
+                try FileManager.default.moveItem(at: to, to: from)
+            } catch {
+                showToast("Could not undo rename: \(error.localizedDescription)", canUndo: false)
+                return
+            }
+            applyInMemoryRename(from: to, to: from, groupID: groupID)
+            if selectedGroupID != groupID, filteredGroups.contains(where: { $0.id == groupID }) {
+                selectGroup(id: groupID)
+            }
+            showToast("Restored \"\(from.lastPathComponent)\"", canUndo: !undoStack.isEmpty)
+
+        case .swap(let firstFrom, let firstTo, let secondFrom, let secondTo, let groupID):
+            do {
+                try performSafeSwapOnDisk(
+                    firstFrom: firstTo,
+                    firstTo: firstFrom,
+                    secondFrom: secondTo,
+                    secondTo: secondFrom
+                )
+            } catch {
+                showToast("Could not undo type swap: \(error.localizedDescription)", canUndo: false)
+                return
+            }
+            applyInMemorySwap(
+                firstFrom: firstTo,
+                firstTo: firstFrom,
+                secondFrom: secondTo,
+                secondTo: secondFrom,
+                groupID: groupID
+            )
+            if selectedGroupID != groupID, filteredGroups.contains(where: { $0.id == groupID }) {
+                selectGroup(id: groupID)
+            }
+            showToast("Undid type swap", canUndo: !undoStack.isEmpty)
         }
     }
 
