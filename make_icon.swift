@@ -22,10 +22,53 @@ guard let ctx = CGContext(
     exit(1)
 }
 
-// Rounded macOS icon background
-let inset: CGFloat = 68
-let bgRect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
-let bgPath = CGPath(roundedRect: bgRect, cornerWidth: 196, cornerHeight: 196, transform: nil)
+// Standard macOS (Big Sur+) app icon grid:
+// 1024×1024 canvas, 824×824 icon body centered (100px margin), ~185.4px continuous-corner squircle.
+let inset: CGFloat = 100
+let bodySize = size - inset * 2 // 824
+let cornerRadius: CGFloat = 185.4
+let bgRect = CGRect(x: inset, y: inset, width: bodySize, height: bodySize)
+
+/// Apple-style continuous ("squircle") rounded rectangle.
+func continuousRoundedRect(_ rect: CGRect, radius r: CGFloat) -> CGPath {
+    let path = CGMutablePath()
+    // Each corner: C = corner point, a = unit vector back along the incoming edge, b = along the outgoing edge.
+    // Offsets are (along a, along b) in units of r.
+    func pt(_ c: CGPoint, _ a: CGVector, _ b: CGVector, _ p: CGFloat, _ q: CGFloat) -> CGPoint {
+        CGPoint(x: c.x + (a.dx * p + b.dx * q) * r, y: c.y + (a.dy * p + b.dy * q) * r)
+    }
+    func corner(_ c: CGPoint, _ a: CGVector, _ b: CGVector, first: Bool) {
+        let start = pt(c, a, b, 1.52866483, 0)
+        if first { path.move(to: start) } else { path.addLine(to: start) }
+        path.addCurve(to: pt(c, a, b, 0.66993427, 0.06549600),
+                      control1: pt(c, a, b, 1.08849323, 0),
+                      control2: pt(c, a, b, 0.86840689, 0))
+        path.addLine(to: pt(c, a, b, 0.63149399, 0.07491100))
+        path.addCurve(to: pt(c, a, b, 0.07491100, 0.63149399),
+                      control1: pt(c, a, b, 0.37282392, 0.16905899),
+                      control2: pt(c, a, b, 0.16905899, 0.37282392))
+        path.addLine(to: pt(c, a, b, 0.06549600, 0.66993427))
+        path.addCurve(to: pt(c, a, b, 0, 1.52866483),
+                      control1: pt(c, a, b, 0, 0.86840689),
+                      control2: pt(c, a, b, 0, 1.08849323))
+    }
+    corner(CGPoint(x: rect.maxX, y: rect.maxY), CGVector(dx: -1, dy: 0), CGVector(dx: 0, dy: -1), first: true)
+    corner(CGPoint(x: rect.maxX, y: rect.minY), CGVector(dx: 0, dy: 1), CGVector(dx: -1, dy: 0), first: false)
+    corner(CGPoint(x: rect.minX, y: rect.minY), CGVector(dx: 1, dy: 0), CGVector(dx: 0, dy: 1), first: false)
+    corner(CGPoint(x: rect.minX, y: rect.maxY), CGVector(dx: 0, dy: -1), CGVector(dx: 1, dy: 0), first: false)
+    path.closeSubpath()
+    return path
+}
+
+let bgPath = continuousRoundedRect(bgRect, radius: cornerRadius)
+
+// Standard soft drop shadow beneath the icon body
+ctx.saveGState()
+ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 20, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.30))
+ctx.setFillColor(CGColor(red: 0.06, green: 0.13, blue: 0.22, alpha: 1.0))
+ctx.addPath(bgPath)
+ctx.fillPath()
+ctx.restoreGState()
 
 ctx.saveGState()
 ctx.addPath(bgPath)
@@ -45,6 +88,12 @@ if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.
         options: []
     )
 }
+
+// Artwork below was designed for an 888px body; scale it about the center to fit the 824px body.
+let artScale = bodySize / 888.0
+ctx.translateBy(x: size / 2, y: size / 2)
+ctx.scaleBy(x: artScale, y: artScale)
+ctx.translateBy(x: -size / 2, y: -size / 2)
 
 // Subtle left/right pane rectangles
 let cardInsetX: CGFloat = 160
