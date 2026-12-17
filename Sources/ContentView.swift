@@ -252,41 +252,25 @@ struct ContentView: View {
 
     private func bottomNavBar(group: ImageGroup) -> some View {
         HStack(spacing: 12) {
-            // Prev / Next navigation
-            HStack(spacing: 6) {
-                Button {
-                    vm.goPrevious()
-                } label: {
-                    Label("Prev", systemImage: "chevron.left")
-                }
-                .disabled((vm.currentIndex ?? 0) <= 0)
-                .help("Previous image group (←)")
-
-                if let idx = vm.currentIndex {
-                    Text("\(idx + 1) / \(vm.filteredGroups.count)")
-                        .font(.callout.monospacedDigit().weight(.medium))
-                        .frame(minWidth: 68)
-                }
-
-                Button {
-                    vm.goNext()
-                } label: {
-                    Label("Next", systemImage: "chevron.right")
-                        .labelStyle(.titleAndIcon)
-                }
-                .disabled((vm.currentIndex ?? 0) >= vm.filteredGroups.count - 1)
-                .help("Next image group (→)")
-            }
-
-            Divider().frame(height: 18)
-
-            // Base name + quick keep preferred
+            // Base name
             Text(group.baseKey)
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             Spacer()
+
+            if vm.canDeleteBoth {
+                Button(role: .destructive) {
+                    vm.deleteBoth()
+                } label: {
+                    Label("Delete Both", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .help("Move both Left and Right variants to Trash (⌘3)")
+            }
 
             if group.hasMultipleVariants, let preferred = group.preferredVariant {
                 Button {
@@ -372,6 +356,39 @@ struct ContentView: View {
                 Image(systemName: "sidebar.left")
             }
             .help("Toggle Sidebar (⌘B)")
+        }
+
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 6) {
+                Button {
+                    vm.goPrevious()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                        Text("Prev")
+                    }
+                }
+                .disabled(vm.currentGroup == nil || (vm.currentIndex ?? 0) <= 0)
+                .help("Previous image group (←)")
+
+                if let idx = vm.currentIndex, !vm.filteredGroups.isEmpty {
+                    Text("\(idx + 1) / \(vm.filteredGroups.count)")
+                        .font(.callout.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 54)
+                }
+
+                Button {
+                    vm.goNext()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Next")
+                        Image(systemName: "chevron.right")
+                    }
+                }
+                .disabled(vm.currentGroup == nil || (vm.currentIndex ?? 0) >= vm.filteredGroups.count - 1)
+                .help("Next image group (→)")
+            }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {

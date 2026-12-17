@@ -237,15 +237,15 @@ struct ImagePaneView: View {
 
                 Spacer()
 
-                if isPreferred && group.hasMultipleVariants {
-                    Label("Preferred", systemImage: "checkmark.seal.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.teal)
-                }
-
                 Text(v.dimensionsText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+
+                if !v.aspectRatioText.isEmpty {
+                    Text("• \(v.aspectRatioText)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
 
                 if !v.megapixelsText.isEmpty {
                     Text("• \(v.megapixelsText)")
@@ -319,7 +319,7 @@ struct SplitCurtainView: View {
                         Text("LEFT: \(l.kind.badgeText)")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.secondary)
-                        Text("\(l.filename) (\(l.dimensionsText), \(l.fileSizeText))")
+                        Text(variantSummary(l))
                             .font(.caption.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -342,7 +342,7 @@ struct SplitCurtainView: View {
                         .buttonStyle(.bordered)
                         .tint(.red)
                         .controlSize(.small)
-                        Text("\(r.filename) (\(r.dimensionsText), \(r.fileSizeText))")
+                        Text(variantSummary(r))
                             .font(.caption.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -439,5 +439,12 @@ struct SplitCurtainView: View {
                 .clipped()
             }
         }
+    }
+
+    private func variantSummary(_ v: ImageVariant) -> String {
+        if v.aspectRatioText.isEmpty {
+            return "\(v.filename) (\(v.dimensionsText), \(v.fileSizeText))"
+        }
+        return "\(v.filename) (\(v.dimensionsText), \(v.aspectRatioText), \(v.fileSizeText))"
     }
 }

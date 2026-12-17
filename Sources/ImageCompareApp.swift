@@ -127,6 +127,12 @@ struct ImageCompareApp: App {
                 .keyboardShortcut("2", modifiers: .command)
                 .disabled(vm.rightVariant == nil)
 
+                Button("Move Both Variants to Trash") {
+                    vm.deleteBoth()
+                }
+                .keyboardShortcut("3", modifiers: .command)
+                .disabled(!vm.canDeleteBoth)
+
                 Divider()
 
                 Button("Keep Preferred (-U > -X > Original) & Trash Others") {

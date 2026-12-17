@@ -9,16 +9,16 @@ A lightweight, native SwiftUI + AppKit macOS app (`ImageCompare.app`) for quickl
   - Recognizes trailing `-X` (Upscaled) and `-U` (Pro Upscaled) suffixes—for example, `photo.jpg`, `photo-X.jpg`, and `photo-U.jpg` are grouped under `photo`.
   - Automatically opens the highest-priority comparison pair by default (`-X` vs `-U` when all three exist, or lower vs higher priority when two exist), with quick variant-switcher pills in each pane header.
 - **Two Comparison Modes**
-  - **Side by Side**: Dual panes with variant badges, pixel dimensions, megapixels, file size, Reveal in Finder, and per-pane Trash actions.
+  - **Side by Side**: Dual panes with variant badges, pixel dimensions, rounded aspect ratios, megapixels, file size, Reveal in Finder, and per-pane Trash actions.
   - **Split Curtain**: Overlaid A/B view with a draggable vertical divider for pixel-accurate inspection.
 - **Synchronized Zoom & Pan**
   - Zoom up to 12× using trackpad pinch, `⌥`/`⌘` + scroll wheel, toolbar/menu shortcuts, or double-click (toggles 2.5× / Fit).
   - Pan smoothly with click-and-drag or two-finger scroll—zoom and pan stay locked across both panes.
 - **Safe Curation & Undo**
-  - Move the left variant (`⌘1`), right variant (`⌘2`), or all non-preferred variants (`⌘K`) directly to the macOS Trash—never permanent deletion.
+  - Move the left variant (`⌘1`), right variant (`⌘2`), both displayed variants (`⌘3`), or all non-preferred variants (`⌘K`) directly to the macOS Trash—never permanent deletion.
   - Instant **Undo (`⌘Z`)** restores trashed files back to their original location and group, with an optional **Confirm Trash** toolbar toggle.
 - **Fast Workflow**
-  - Filter by **Comparable (2+)** pairs or **All Images**, plus live filename search.
+  - Filter by **Comparable** pairs or **All Images**, plus live filename search.
   - Background decoding with EXIF orientation support, bounded image caching, and automatic preloading of adjacent groups.
   - Open folders via file picker, drag-and-drop (onto the window or app icon), or CLI path argument. Remembers your last opened folder.
 
@@ -72,6 +72,7 @@ open -a ./ImageCompare.app /path/to/images
 | Pan (when zoomed) | Drag or two-finger scroll |
 | Move Left Variant to Trash | `⌘1` |
 | Move Right Variant to Trash | `⌘2` |
+| Move Both Variants to Trash | `⌘3` |
 | Keep Preferred (`-U > -X > Original`) & Trash Others | `⌘K` |
 | Undo Trash | `⌘Z` |
 

@@ -11,7 +11,7 @@ enum ViewMode: String, CaseIterable, Identifiable {
 }
 
 enum FilterMode: String, CaseIterable, Identifiable {
-    case pairsOnly = "Comparable (2+)"
+    case pairsOnly = "Comparable"
     case allImages = "All Images"
 
     var id: String { rawValue }
@@ -43,7 +43,7 @@ final class CompareViewModel: ObservableObject {
     @Published var isLoadingFolder: Bool = false
 
     // Undo / toast feedback
-    @Published var undoStack: [TrashedRecord] = []
+    @Published var undoStack: [TrashedBatch] = []
     @Published var toastMessage: String?
     @Published var toastCanUndo: Bool = false
     private var toastTask: Task<Void, Never>?
@@ -94,6 +94,11 @@ final class CompareViewModel: ObservableObject {
     var rightVariant: ImageVariant? {
         guard let group = currentGroup, let url = rightVariantURL else { return nil }
         return group.variants.first(where: { $0.url == url })
+    }
+
+    var canDeleteBoth: Bool {
+        guard let left = leftVariant, let right = rightVariant else { return false }
+        return left.url != right.url
     }
 
     var comparableCount: Int {
@@ -324,11 +329,13 @@ final class CompareViewModel: ObservableObject {
         }
 
         if let resulting = trashedURL as URL? {
-            undoStack.append(TrashedRecord(
-                originalURL: variant.url,
-                trashedURL: resulting,
-                filename: variant.filename
-            ))
+            undoStack.append(TrashedBatch(records: [
+                TrashedRecord(
+                    originalURL: variant.url,
+                    trashedURL: resulting,
+                    filename: variant.filename
+                )
+            ]))
         }
         imageCache.removeObject(forKey: variant.url as NSURL)
 
@@ -374,6 +381,73 @@ final class CompareViewModel: ObservableObject {
         deleteVariant(v)
     }
 
+    func deleteBoth() {
+        guard let group = currentGroup,
+              let left = leftVariant,
+              let right = rightVariant,
+              left.url != right.url else { return }
+
+        let targets = [left, right]
+        if confirmBeforeDelete {
+            let names = targets.map { $0.filename }.joined(separator: "\n")
+            let alert = NSAlert()
+            alert.messageText = "Move both variants to Trash?"
+            alert.informativeText = "\(names)\n\nYou can still undo with ⌘Z or restore them from the Trash."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Move Both to Trash")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+
+        let previousIndex = currentIndex ?? 0
+        var batchRecords: [TrashedRecord] = []
+        var trashedURLs: Set<URL> = []
+
+        for v in targets {
+            var trashedURL: NSURL?
+            do {
+                try FileManager.default.trashItem(at: v.url, resultingItemURL: &trashedURL)
+                if let resulting = trashedURL as URL? {
+                    batchRecords.append(TrashedRecord(originalURL: v.url, trashedURL: resulting, filename: v.filename))
+                }
+                imageCache.removeObject(forKey: v.url as NSURL)
+                trashedURLs.insert(v.url)
+            } catch {
+                showToast("Failed to trash \(v.filename): \(error.localizedDescription)", canUndo: !batchRecords.isEmpty)
+            }
+        }
+
+        guard !trashedURLs.isEmpty else { return }
+        if !batchRecords.isEmpty {
+            undoStack.append(TrashedBatch(records: batchRecords))
+        }
+
+        if let gIdx = allGroups.firstIndex(where: { $0.id == group.id }) {
+            allGroups[gIdx].variants.removeAll(where: { trashedURLs.contains($0.url) })
+            if allGroups[gIdx].variants.isEmpty {
+                allGroups.remove(at: gIdx)
+            }
+        }
+
+        let newFiltered = filteredGroups
+        if let updatedGroup = newFiltered.first(where: { $0.id == group.id }) {
+            leftVariantURL = updatedGroup.defaultLeft?.url
+            rightVariantURL = updatedGroup.defaultRight?.url
+            loadCurrentImages()
+        } else if !newFiltered.isEmpty {
+            let targetIndex = min(previousIndex, newFiltered.count - 1)
+            selectGroup(id: newFiltered[targetIndex].id)
+        } else {
+            selectedGroupID = nil
+            leftVariantURL = nil
+            rightVariantURL = nil
+            leftImage = nil
+            rightImage = nil
+        }
+
+        showToast("Moved both variants to Trash", canUndo: true)
+    }
+
     func keepPreferredAndTrashOthers() {
         guard let group = currentGroup,
               let preferred = group.preferredVariant,
@@ -392,17 +466,22 @@ final class CompareViewModel: ObservableObject {
         }
 
         let previousIndex = currentIndex ?? 0
+        var batchRecords: [TrashedRecord] = []
         var trashedCount = 0
 
         for v in toDelete {
             var trashedURL: NSURL?
             if (try? FileManager.default.trashItem(at: v.url, resultingItemURL: &trashedURL)) != nil {
                 if let resulting = trashedURL as URL? {
-                    undoStack.append(TrashedRecord(originalURL: v.url, trashedURL: resulting, filename: v.filename))
+                    batchRecords.append(TrashedRecord(originalURL: v.url, trashedURL: resulting, filename: v.filename))
                 }
                 imageCache.removeObject(forKey: v.url as NSURL)
                 trashedCount += 1
             }
+        }
+
+        if !batchRecords.isEmpty {
+            undoStack.append(TrashedBatch(records: batchRecords))
         }
 
         if let gIdx = allGroups.firstIndex(where: { $0.id == group.id }) {
@@ -428,41 +507,54 @@ final class CompareViewModel: ObservableObject {
     }
 
     func undoLastDelete() {
-        guard let record = undoStack.popLast() else { return }
-        do {
-            try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
-        } catch {
-            showToast("Could not restore \(record.filename): \(error.localizedDescription)", canUndo: false)
-            return
-        }
+        guard let batch = undoStack.popLast() else { return }
+        var restoredRecords: [TrashedRecord] = []
+        var lastBaseKey: String?
 
-        let (baseKey, kind) = ImageScanner.parseName(record.filename)
-        let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
-        let restored = ImageVariant(
-            url: record.originalURL,
-            filename: record.filename,
-            baseKey: baseKey,
-            kind: kind,
-            fileSize: Int64(size),
-            pixelWidth: w,
-            pixelHeight: h
-        )
-
-        if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
-            if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
-                allGroups[idx].variants.append(restored)
-                allGroups[idx].variants.sort { $0.kind < $1.kind }
+        for record in batch.records {
+            do {
+                try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
+            } catch {
+                showToast("Could not restore \(record.filename): \(error.localizedDescription)", canUndo: false)
+                continue
             }
-        } else {
-            allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
-            allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+
+            let (baseKey, kind) = ImageScanner.parseName(record.filename)
+            let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
+            let restored = ImageVariant(
+                url: record.originalURL,
+                filename: record.filename,
+                baseKey: baseKey,
+                kind: kind,
+                fileSize: Int64(size),
+                pixelWidth: w,
+                pixelHeight: h
+            )
+
+            if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
+                if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
+                    allGroups[idx].variants.append(restored)
+                    allGroups[idx].variants.sort { $0.kind < $1.kind }
+                }
+            } else {
+                allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
+                allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+            }
+
+            restoredRecords.append(record)
+            lastBaseKey = baseKey
         }
 
-        if filteredGroups.contains(where: { $0.id == baseKey }) {
+        if let baseKey = lastBaseKey, filteredGroups.contains(where: { $0.id == baseKey }) {
             selectGroup(id: baseKey)
         }
-        showToast("Restored \"\(record.filename)\"", canUndo: !undoStack.isEmpty)
+
+        if restoredRecords.count == 1, let first = restoredRecords.first {
+            showToast("Restored \"\(first.filename)\"", canUndo: !undoStack.isEmpty)
+        } else if restoredRecords.count > 1 {
+            showToast("Restored \(restoredRecords.count) files", canUndo: !undoStack.isEmpty)
+        }
     }
 
     func revealInFinder(_ variant: ImageVariant) {

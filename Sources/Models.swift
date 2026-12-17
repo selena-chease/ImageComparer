@@ -48,6 +48,76 @@ struct ImageVariant: Identifiable, Hashable {
         return "\(pixelWidth) × \(pixelHeight)"
     }
 
+    var aspectRatioText: String {
+        guard pixelWidth > 0 && pixelHeight > 0 else { return "" }
+
+        let w = Double(pixelWidth)
+        let h = Double(pixelHeight)
+        let ratio = w / h
+
+        let standardRatios: [(Int, Int)] = [
+            (1, 1),
+            (5, 4), (4, 5),
+            (4, 3), (3, 4),
+            (3, 2), (2, 3),
+            (16, 10), (10, 16),
+            (16, 9), (9, 16),
+            (2, 1), (1, 2),
+            (21, 9), (9, 21),
+            (3, 1), (1, 3),
+            (32, 9), (9, 32)
+        ]
+
+        var bestMatch: (label: String, error: Double)?
+        for (rw, rh) in standardRatios {
+            let target = Double(rw) / Double(rh)
+            let relError = abs(ratio - target) / target
+            if relError <= 0.025 {
+                if bestMatch == nil || relError < bestMatch!.error {
+                    bestMatch = ("\(rw):\(rh)", relError)
+                }
+            }
+        }
+        if let match = bestMatch {
+            return match.label
+        }
+
+        let divisor = Self.gcd(pixelWidth, pixelHeight)
+        let rw = pixelWidth / divisor
+        let rh = pixelHeight / divisor
+        if max(rw, rh) <= 12 {
+            return "\(rw):\(rh)"
+        }
+
+        if pixelWidth >= pixelHeight {
+            return "\(Self.formatRoundedDecimal(ratio)):1"
+        } else {
+            return "1:\(Self.formatRoundedDecimal(h / w))"
+        }
+    }
+
+    private static func gcd(_ a: Int, _ b: Int) -> Int {
+        var x = abs(a)
+        var y = abs(b)
+        while y != 0 {
+            let t = x % y
+            x = y
+            y = t
+        }
+        return max(x, 1)
+    }
+
+    private static func formatRoundedDecimal(_ value: Double) -> String {
+        let rounded = (value * 100).rounded() / 100
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", rounded)
+        }
+        if (rounded * 10).truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.1f", rounded)
+        }
+        return String(format: "%.2f", rounded)
+    }
+
     var megapixelsText: String {
         guard pixelWidth > 0 && pixelHeight > 0 else { return "" }
         let mp = Double(pixelWidth * pixelHeight) / 1_000_000.0
@@ -94,6 +164,10 @@ struct TrashedRecord {
     let originalURL: URL
     let trashedURL: URL
     let filename: String
+}
+
+struct TrashedBatch {
+    let records: [TrashedRecord]
 }
 
 // MARK: - Image Scanner & Metadata Reader
