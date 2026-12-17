@@ -395,10 +395,19 @@ struct ContentView: View {
                 .help("Previous image group (←)")
 
                 if let idx = vm.currentIndex, !vm.filteredGroups.isEmpty {
-                    Text("\(idx + 1) / \(vm.filteredGroups.count)")
-                        .font(.callout.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 54)
+                    let total = vm.filteredGroups.count
+                    ZStack {
+                        // Invisible widest-case placeholder keeps width stable and never truncates
+                        Text("\(total) / \(total)")
+                            .hidden()
+                        Text("\(idx + 1) / \(total)")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout.monospacedDigit().weight(.medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 4)
+                    .layoutPriority(1)
                 }
 
                 Button {
@@ -412,6 +421,7 @@ struct ContentView: View {
                 .disabled(vm.currentGroup == nil || (vm.currentIndex ?? 0) >= vm.filteredGroups.count - 1)
                 .help("Next image group (→)")
             }
+            .fixedSize()
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
