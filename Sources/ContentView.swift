@@ -191,16 +191,9 @@ struct ContentView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            if case .tag(let name) = vm.selectedTag,
-                               let found = vm.availableTags.first(where: { $0.name == name }) {
-                                Circle()
-                                    .fill(finderTagColor(found.colorIndex))
-                                    .frame(width: 6, height: 6)
-                            } else {
-                                Image(systemName: "tag")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                            }
+                            Image(systemName: "tag")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
                             Text(vm.selectedTag == .all ? "Tags" : vm.selectedTag.label)
                                 .font(.caption)
                                 .lineLimit(1)

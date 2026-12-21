@@ -288,20 +288,15 @@ struct ImagePaneView: View {
                 if !v.tags.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(v.tags, id: \.name) { tag in
-                            HStack(spacing: 3) {
-                                Circle()
-                                    .fill(finderTagColor(tag.colorIndex))
-                                    .frame(width: 6, height: 6)
-                                Text(tag.name)
-                                    .font(.caption2.weight(.medium))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Capsule()
-                                    .fill(finderTagColor(tag.colorIndex).opacity(0.16))
-                            )
+                            Text(tag.name)
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule()
+                                        .fill(finderTagColor(tag.colorIndex).opacity(0.20))
+                                )
                         }
                     }
                 }
