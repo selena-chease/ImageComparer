@@ -55,6 +55,9 @@ struct ContentView: View {
         .onChange(of: vm.searchText) { _, _ in
             vm.ensureValidSelectionAfterFilterChange()
         }
+        .onChange(of: vm.selectedTag) { _, _ in
+            vm.ensureValidSelectionAfterFilterChange()
+        }
         .background(KeyEventMonitorView(vm: vm))
     }
 
@@ -77,40 +80,161 @@ struct ContentView: View {
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 Picker("Filter", selection: $vm.filterMode) {
                     ForEach(FilterMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
+                .controlSize(.small)
                 .labelsHidden()
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                         .font(.caption)
-                    TextField("Filter by filename…", text: $vm.searchText)
+                    TextField("Filter…", text: $vm.searchText)
                         .textFieldStyle(.plain)
-                        .font(.callout)
+                        .font(.caption)
                     if !vm.searchText.isEmpty {
                         Button {
                             vm.searchText = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6)
                         .fill(Color(nsColor: .controlBackgroundColor))
                 )
+
+                // Compact Sort + Tag row
+                HStack(spacing: 4) {
+                    Menu {
+                        ForEach(SortField.allCases) { field in
+                            Button {
+                                vm.setSortField(field)
+                            } label: {
+                                if vm.sortField == field {
+                                    Label(field.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(field.rawValue)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                            Text(vm.sortField.shortLabel)
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .help("Sort by \(vm.sortField.rawValue)")
+
+                    Button {
+                        vm.sortAscending.toggle()
+                    } label: {
+                        Image(systemName: vm.sortAscending ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(vm.sortAscending ? "Ascending (click to reverse)" : "Descending (click to reverse)")
+
+                    Menu {
+                        Button {
+                            vm.selectedTag = .all
+                        } label: {
+                            if vm.selectedTag == .all {
+                                Label("All Tags", systemImage: "checkmark")
+                            } else {
+                                Text("All Tags")
+                            }
+                        }
+
+                        Button {
+                            vm.selectedTag = .untagged
+                        } label: {
+                            if vm.selectedTag == .untagged {
+                                Label("Untagged", systemImage: "checkmark")
+                            } else {
+                                Text("Untagged")
+                            }
+                        }
+
+                        if !vm.availableTags.isEmpty {
+                            Divider()
+                            ForEach(vm.availableTags, id: \.name) { tag in
+                                Button {
+                                    vm.selectedTag = .tag(tag.name)
+                                } label: {
+                                    if vm.selectedTag == .tag(tag.name) {
+                                        Label(tag.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(tag.name)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if case .tag(let name) = vm.selectedTag,
+                               let found = vm.availableTags.first(where: { $0.name == name }) {
+                                Circle()
+                                    .fill(finderTagColor(found.colorIndex))
+                                    .frame(width: 6, height: 6)
+                            } else {
+                                Image(systemName: "tag")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(vm.selectedTag == .all ? "Tags" : vm.selectedTag.label)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .help("Filter by macOS Finder tag")
+                }
+
+                HStack {
+                    Toggle("Include subfolders", isOn: Binding(
+                        get: { vm.includeSubfolders },
+                        set: { vm.setIncludeSubfolders($0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.caption)
+
+                    Spacer()
+
+                    if vm.hasActiveFilters {
+                        Button("Reset") {
+                            vm.clearFilters()
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                }
             }
-            .padding(10)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
 
             Divider()
 
@@ -124,6 +248,12 @@ struct ContentView: View {
                     Text("No matching images")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.secondary)
+                    if vm.hasActiveFilters {
+                        Button("Clear Filters") {
+                            vm.clearFilters()
+                        }
+                        .buttonStyle(.link)
+                    }
                     if vm.filterMode == .pairsOnly && !vm.allGroups.isEmpty {
                         Button("Show All Images") {
                             vm.filterMode = .allImages
@@ -264,8 +394,8 @@ struct ContentView: View {
 
     private func bottomNavBar(group: ImageGroup) -> some View {
         HStack(spacing: 12) {
-            // Base name
-            Text(group.baseKey)
+            // Base name (with subfolder when recursive)
+            Text(group.displayPath)
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -519,6 +649,18 @@ struct SidebarGroupRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
+            if !group.relativeFolder.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 9))
+                    Text(group.relativeFolder)
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                .foregroundStyle(.secondary)
+            }
+
             HStack(spacing: 4) {
                 ForEach(group.variants) { v in
                     let isPref = v.url == group.preferredVariant?.url && group.hasMultipleVariants
@@ -543,6 +685,19 @@ struct SidebarGroupRow: View {
         case .x: return .indigo
         case .original: return .secondary
         }
+    }
+}
+
+func finderTagColor(_ colorIndex: Int) -> Color {
+    switch colorIndex {
+    case 1: return .gray
+    case 2: return .green
+    case 3: return .purple
+    case 4: return .blue
+    case 5: return .yellow
+    case 6: return .red
+    case 7: return .orange
+    default: return .secondary
     }
 }
 

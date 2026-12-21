@@ -40,16 +40,28 @@ enum VariantKind: Int, Comparable, CaseIterable, Identifiable {
     }
 }
 
+struct FinderTag: Hashable {
+    let name: String
+    let colorIndex: Int // 0=none, 1=Gray, 2=Green, 3=Purple, 4=Blue, 5=Yellow, 6=Red, 7=Orange
+}
+
 struct ImageVariant: Identifiable, Hashable {
     let url: URL
     let filename: String
     let baseKey: String
+    let relativeFolder: String
     let kind: VariantKind
     let fileSize: Int64
     let pixelWidth: Int
     let pixelHeight: Int
+    let modifiedDate: Date
+    let tags: [FinderTag]
 
     var id: URL { url }
+
+    var groupID: String {
+        relativeFolder.isEmpty ? baseKey : "\(relativeFolder)/\(baseKey)"
+    }
 
     var dimensionsText: String {
         guard pixelWidth > 0 && pixelHeight > 0 else { return "—" }
@@ -139,9 +151,48 @@ struct ImageVariant: Identifiable, Hashable {
 
 struct ImageGroup: Identifiable, Hashable {
     let baseKey: String
+    let relativeFolder: String
     var variants: [ImageVariant] // sorted ascending by VariantKind (.original, .x, .u)
 
-    var id: String { baseKey }
+    var id: String {
+        relativeFolder.isEmpty ? baseKey : "\(relativeFolder)/\(baseKey)"
+    }
+
+    var displayPath: String {
+        relativeFolder.isEmpty ? baseKey : "\(relativeFolder)/\(baseKey)"
+    }
+
+    var latestModifiedDate: Date {
+        variants.map(\.modifiedDate).max() ?? .distantPast
+    }
+
+    var maxFileSize: Int64 {
+        variants.map(\.fileSize).max() ?? 0
+    }
+
+    var maxPixelCount: Int {
+        variants.map { $0.pixelWidth * $0.pixelHeight }.max() ?? 0
+    }
+
+    var allTags: [FinderTag] {
+        var seen: [String: FinderTag] = [:]
+        for v in variants {
+            for tag in v.tags {
+                if let existing = seen[tag.name] {
+                    if existing.colorIndex == 0 && tag.colorIndex != 0 {
+                        seen[tag.name] = tag
+                    }
+                } else {
+                    seen[tag.name] = tag
+                }
+            }
+        }
+        return seen.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func hasTag(named name: String) -> Bool {
+        variants.contains { v in v.tags.contains { $0.name == name } }
+    }
 
     /// Highest-precedence variant according to -U > -X > Original.
     var preferredVariant: ImageVariant? {
@@ -215,20 +266,94 @@ enum ImageScanner {
         return (w, h)
     }
 
-    static func scanFolder(_ folderURL: URL) -> [ImageGroup] {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: folderURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
+    static func readFinderTags(url: URL, tagNames: [String]?) -> [FinderTag] {
+        guard let names = tagNames, !names.isEmpty else { return [] }
+
+        // Try reading Finder color indices from xattr (format: "TagName\n<colorIndex>")
+        var colorByName: [String: Int] = [:]
+        let attrName = "com.apple.metadata:_kMDItemUserTags"
+        let size = getxattr(url.path, attrName, nil, 0, 0, 0)
+        if size > 0 {
+            var buffer = Data(count: size)
+            let read = buffer.withUnsafeMutableBytes { ptr in
+                getxattr(url.path, attrName, ptr.baseAddress, size, 0, 0)
+            }
+            if read > 0,
+               let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) as? [String] {
+                for entry in plist {
+                    let parts = entry.split(separator: "\n", maxSplits: 1)
+                    let name = String(parts[0])
+                    let colorIdx = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+                    colorByName[name] = colorIdx
+                }
+            }
         }
 
-        var grouped: [String: [ImageVariant]] = [:]
+        return names.map { name in
+            let idx = colorByName[name] ?? defaultColorIndex(forTagName: name)
+            return FinderTag(name: name, colorIndex: idx)
+        }
+    }
 
-        for url in contents {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+    private static func defaultColorIndex(forTagName name: String) -> Int {
+        switch name.lowercased() {
+        case "gray", "grey": return 1
+        case "green": return 2
+        case "purple": return 3
+        case "blue": return 4
+        case "yellow": return 5
+        case "red": return 6
+        case "orange": return 7
+        default: return 0
+        }
+    }
+
+    static func relativeFolderPath(of fileURL: URL, relativeTo rootURL: URL) -> String {
+        let rootPath = rootURL.standardizedFileURL.path
+        let parentPath = fileURL.deletingLastPathComponent().standardizedFileURL.path
+        if parentPath == rootPath {
+            return ""
+        }
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if parentPath.hasPrefix(prefix) {
+            return String(parentPath.dropFirst(prefix.count))
+        }
+        return ""
+    }
+
+    static func scanFolder(_ folderURL: URL, includeSubfolders: Bool = false) -> [ImageGroup] {
+        let fm = FileManager.default
+        let resourceKeys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .fileSizeKey,
+            .contentModificationDateKey,
+            .tagNamesKey
+        ]
+        let keySet = Set(resourceKeys)
+
+        var fileURLs: [URL] = []
+        if includeSubfolders {
+            if let enumerator = fm.enumerator(
+                at: folderURL,
+                includingPropertiesForKeys: resourceKeys,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) {
+                for case let url as URL in enumerator {
+                    fileURLs.append(url)
+                }
+            }
+        } else {
+            fileURLs = (try? fm.contentsOfDirectory(
+                at: folderURL,
+                includingPropertiesForKeys: resourceKeys,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
+
+        var grouped: [String: (baseKey: String, relativeFolder: String, variants: [ImageVariant])] = [:]
+
+        for url in fileURLs {
+            guard let values = try? url.resourceValues(forKeys: keySet),
                   values.isRegularFile == true
             else { continue }
 
@@ -237,28 +362,39 @@ enum ImageScanner {
 
             let filename = url.lastPathComponent
             let (baseKey, kind) = parseName(filename)
+            let relFolder = includeSubfolders ? relativeFolderPath(of: url, relativeTo: folderURL) : ""
             let fileSize = Int64(values.fileSize ?? 0)
+            let modDate = values.contentModificationDate ?? .distantPast
+            let tags = readFinderTags(url: url, tagNames: values.tagNames)
             let (w, h) = readPixelDimensions(url: url)
 
             let variant = ImageVariant(
                 url: url,
                 filename: filename,
                 baseKey: baseKey,
+                relativeFolder: relFolder,
                 kind: kind,
                 fileSize: fileSize,
                 pixelWidth: w,
-                pixelHeight: h
+                pixelHeight: h,
+                modifiedDate: modDate,
+                tags: tags
             )
-            grouped[baseKey, default: []].append(variant)
+            let gKey = variant.groupID
+            if grouped[gKey] != nil {
+                grouped[gKey]!.variants.append(variant)
+            } else {
+                grouped[gKey] = (baseKey: baseKey, relativeFolder: relFolder, variants: [variant])
+            }
         }
 
-        return grouped.map { key, variants in
-            let sorted = variants.sorted { lhs, rhs in
+        return grouped.values.map { entry in
+            let sorted = entry.variants.sorted { lhs, rhs in
                 if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
                 return lhs.filename.localizedStandardCompare(rhs.filename) == .orderedAscending
             }
-            return ImageGroup(baseKey: key, variants: sorted)
+            return ImageGroup(baseKey: entry.baseKey, relativeFolder: entry.relativeFolder, variants: sorted)
         }
-        .sorted { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+        .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 }

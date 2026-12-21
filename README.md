@@ -19,7 +19,7 @@ A lightweight, native SwiftUI + AppKit macOS app (`ImageCompare.app`) for quickl
   - Move the left variant (`⌘1`), right variant (`⌘2`), both displayed variants (`⌘3`), or all non-preferred variants (`⌘K`) directly to the macOS Trash—never permanent deletion.
   - Instant **Undo (`⌘Z`)** restores trashed files and reverses type renames/swaps, with an optional **Confirm Trash** toolbar toggle.
 - **Fast Workflow**
-  - Filter by **Comparable** pairs or **All Images**, plus live filename search.
+  - Filter by **Comparable** pairs or **All Images**, filter by **macOS Finder tag** (including **Untagged**), search by filename/subfolder, toggle **Include subfolders**, and sort by Name, Date Modified, File Size, Resolution, or Variant Count (ascending/descending).
   - Background decoding with EXIF orientation support, bounded image caching, and automatic preloading of adjacent groups.
   - Open folders via file picker, drag-and-drop (onto the window or app icon), or CLI path argument. Remembers your last opened folder.
 

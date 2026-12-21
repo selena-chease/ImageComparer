@@ -17,12 +17,57 @@ enum FilterMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum SortField: String, CaseIterable, Identifiable {
+    case name = "Name"
+    case dateModified = "Date Modified"
+    case fileSize = "File Size"
+    case resolution = "Resolution"
+    case variantCount = "Variants"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .name: return "Name"
+        case .dateModified: return "Date"
+        case .fileSize: return "Size"
+        case .resolution: return "Res"
+        case .variantCount: return "Variants"
+        }
+    }
+
+    var defaultAscending: Bool {
+        switch self {
+        case .name: return true
+        case .dateModified, .fileSize, .resolution, .variantCount: return false
+        }
+    }
+}
+
+enum TagFilter: Hashable {
+    case all
+    case untagged
+    case tag(String)
+
+    var label: String {
+        switch self {
+        case .all: return "All Tags"
+        case .untagged: return "Untagged"
+        case .tag(let name): return name
+        }
+    }
+}
+
 @MainActor
 final class CompareViewModel: ObservableObject {
     @Published var folderURL: URL?
     @Published var allGroups: [ImageGroup] = []
     @Published var filterMode: FilterMode = .pairsOnly
     @Published var searchText: String = ""
+    @Published var includeSubfolders: Bool = UserDefaults.standard.bool(forKey: CompareViewModel.includeSubfoldersKey)
+    @Published var sortField: SortField = .name
+    @Published var sortAscending: Bool = true
+    @Published var selectedTag: TagFilter = .all
     @Published var selectedGroupID: String?
 
     @Published var leftVariantURL: URL?
@@ -56,24 +101,109 @@ final class CompareViewModel: ObservableObject {
     }()
 
     private static let lastFolderKey = "ImageCompare.LastFolderPath"
+    private static let includeSubfoldersKey = "ImageCompare.IncludeSubfolders"
 
     init() {
         restoreInitialFolder()
     }
 
+    var availableTags: [FinderTag] {
+        var seen: [String: FinderTag] = [:]
+        for group in allGroups {
+            for tag in group.allTags {
+                if let existing = seen[tag.name] {
+                    if existing.colorIndex == 0 && tag.colorIndex != 0 {
+                        seen[tag.name] = tag
+                    }
+                } else {
+                    seen[tag.name] = tag
+                }
+            }
+        }
+        return seen.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var hasActiveFilters: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTag != .all
+    }
+
     var filteredGroups: [ImageGroup] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allGroups.filter { group in
+        let filtered = allGroups.filter { group in
             if filterMode == .pairsOnly && !group.hasMultipleVariants {
                 return false
             }
+            switch selectedTag {
+            case .all:
+                break
+            case .untagged:
+                if !group.allTags.isEmpty { return false }
+            case .tag(let tagName):
+                if !group.hasTag(named: tagName) { return false }
+            }
             if !query.isEmpty {
                 let matchesBase = group.baseKey.lowercased().contains(query)
+                let matchesFolder = group.relativeFolder.lowercased().contains(query)
                 let matchesFile = group.variants.contains { $0.filename.lowercased().contains(query) }
-                return matchesBase || matchesFile
+                return matchesBase || matchesFolder || matchesFile
             }
             return true
         }
+
+        return filtered.sorted { lhs, rhs in
+            let asc = sortAscending
+            switch sortField {
+            case .name:
+                let cmp = lhs.id.localizedStandardCompare(rhs.id)
+                return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            case .dateModified:
+                if lhs.latestModifiedDate != rhs.latestModifiedDate {
+                    return asc
+                        ? (lhs.latestModifiedDate < rhs.latestModifiedDate)
+                        : (lhs.latestModifiedDate > rhs.latestModifiedDate)
+                }
+            case .fileSize:
+                if lhs.maxFileSize != rhs.maxFileSize {
+                    return asc
+                        ? (lhs.maxFileSize < rhs.maxFileSize)
+                        : (lhs.maxFileSize > rhs.maxFileSize)
+                }
+            case .resolution:
+                if lhs.maxPixelCount != rhs.maxPixelCount {
+                    return asc
+                        ? (lhs.maxPixelCount < rhs.maxPixelCount)
+                        : (lhs.maxPixelCount > rhs.maxPixelCount)
+                }
+            case .variantCount:
+                if lhs.variants.count != rhs.variants.count {
+                    return asc
+                        ? (lhs.variants.count < rhs.variants.count)
+                        : (lhs.variants.count > rhs.variants.count)
+                }
+            }
+            return lhs.id.localizedStandardCompare(rhs.id) == .orderedAscending
+        }
+    }
+
+    func setSortField(_ field: SortField) {
+        if sortField == field {
+            sortAscending.toggle()
+        } else {
+            sortField = field
+            sortAscending = field.defaultAscending
+        }
+    }
+
+    func setIncludeSubfolders(_ include: Bool) {
+        guard includeSubfolders != include else { return }
+        includeSubfolders = include
+        UserDefaults.standard.set(include, forKey: Self.includeSubfoldersKey)
+        reloadCurrentFolder()
+    }
+
+    func clearFilters() {
+        searchText = ""
+        selectedTag = .all
     }
 
     var currentIndex: Int? {
@@ -177,12 +307,19 @@ final class CompareViewModel: ObservableObject {
         UserDefaults.standard.set(url.path, forKey: Self.lastFolderKey)
         isLoadingFolder = true
         imageCache.removeAllObjects()
+        let recursive = includeSubfolders
 
         Task.detached(priority: .userInitiated) {
-            let groups = ImageScanner.scanFolder(url)
+            let groups = ImageScanner.scanFolder(url, includeSubfolders: recursive)
             await MainActor.run {
                 self.allGroups = groups
                 self.isLoadingFolder = false
+
+                // Reset tag filter if the chosen tag no longer exists in the newly scanned folder
+                if case .tag(let tagName) = self.selectedTag,
+                   !groups.contains(where: { $0.hasTag(named: tagName) }) {
+                    self.selectedTag = .all
+                }
 
                 // If folder has no pairs at all, switch to All Images automatically so the user sees images
                 if self.filterMode == .pairsOnly && !groups.contains(where: { $0.hasMultipleVariants }) && !groups.isEmpty {
@@ -345,7 +482,7 @@ final class CompareViewModel: ObservableObject {
         imageCache.removeObject(forKey: variant.url as NSURL)
 
         // Update in-memory groups
-        if let gIdx = allGroups.firstIndex(where: { $0.id == variant.baseKey }) {
+        if let gIdx = allGroups.firstIndex(where: { $0.id == variant.groupID }) {
             allGroups[gIdx].variants.removeAll(where: { $0.url == variant.url })
             if allGroups[gIdx].variants.isEmpty {
                 allGroups.remove(at: gIdx)
@@ -354,7 +491,7 @@ final class CompareViewModel: ObservableObject {
 
         // Keep selection smooth: stay on group if still visible in current filter, otherwise move to next item at same index
         let newFiltered = filteredGroups
-        if let group = newFiltered.first(where: { $0.id == variant.baseKey }) {
+        if let group = newFiltered.first(where: { $0.id == variant.groupID }) {
             // Re-pick left/right if the deleted variant was shown
             if leftVariantURL == variant.url || rightVariantURL == variant.url {
                 leftVariantURL = group.defaultLeft?.url
@@ -539,8 +676,8 @@ final class CompareViewModel: ObservableObject {
             return
         }
 
-        applyInMemoryRename(from: variant.url, to: destURL, groupID: variant.baseKey)
-        undoStack.append(.rename(from: variant.url, to: destURL, groupID: variant.baseKey))
+        applyInMemoryRename(from: variant.url, to: destURL, groupID: variant.groupID)
+        undoStack.append(.rename(from: variant.url, to: destURL, groupID: variant.groupID))
         showToast("Changed to \(targetKind.badgeText): \"\(destURL.lastPathComponent)\"", canUndo: true)
     }
 
@@ -634,10 +771,13 @@ final class CompareViewModel: ObservableObject {
                 url: newURL,
                 filename: newFilename,
                 baseKey: newBaseKey,
+                relativeFolder: old.relativeFolder,
                 kind: newKind,
                 fileSize: old.fileSize,
                 pixelWidth: old.pixelWidth,
-                pixelHeight: old.pixelHeight
+                pixelHeight: old.pixelHeight,
+                modifiedDate: old.modifiedDate,
+                tags: old.tags
             )
             allGroups[gIdx].variants.sort { lhs, rhs in
                 if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
@@ -668,10 +808,13 @@ final class CompareViewModel: ObservableObject {
                     url: firstTo,
                     filename: name,
                     baseKey: baseKey,
+                    relativeFolder: oldFirst.relativeFolder,
                     kind: kind,
                     fileSize: oldFirst.fileSize,
                     pixelWidth: oldFirst.pixelWidth,
-                    pixelHeight: oldFirst.pixelHeight
+                    pixelHeight: oldFirst.pixelHeight,
+                    modifiedDate: oldFirst.modifiedDate,
+                    tags: oldFirst.tags
                 )
             }
             if let oldSecond, let idx = allGroups[gIdx].variants.firstIndex(where: { $0.url == secondFrom }) {
@@ -681,10 +824,13 @@ final class CompareViewModel: ObservableObject {
                     url: secondTo,
                     filename: name,
                     baseKey: baseKey,
+                    relativeFolder: oldSecond.relativeFolder,
                     kind: kind,
                     fileSize: oldSecond.fileSize,
                     pixelWidth: oldSecond.pixelWidth,
-                    pixelHeight: oldSecond.pixelHeight
+                    pixelHeight: oldSecond.pixelHeight,
+                    modifiedDate: oldSecond.modifiedDate,
+                    tags: oldSecond.tags
                 )
             }
             allGroups[gIdx].variants.sort { lhs, rhs in
@@ -719,30 +865,39 @@ final class CompareViewModel: ObservableObject {
                 }
 
                 let (baseKey, kind) = ImageScanner.parseName(record.filename)
-                let size = (try? record.originalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let relFolder = (includeSubfolders && folderURL != nil)
+                    ? ImageScanner.relativeFolderPath(of: record.originalURL, relativeTo: folderURL!)
+                    : ""
+                let values = try? record.originalURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .tagNamesKey])
+                let size = values?.fileSize ?? 0
+                let modDate = values?.contentModificationDate ?? .distantPast
+                let tags = ImageScanner.readFinderTags(url: record.originalURL, tagNames: values?.tagNames)
                 let (w, h) = ImageScanner.readPixelDimensions(url: record.originalURL)
                 let restored = ImageVariant(
                     url: record.originalURL,
                     filename: record.filename,
                     baseKey: baseKey,
+                    relativeFolder: relFolder,
                     kind: kind,
                     fileSize: Int64(size),
                     pixelWidth: w,
-                    pixelHeight: h
+                    pixelHeight: h,
+                    modifiedDate: modDate,
+                    tags: tags
                 )
 
-                if let idx = allGroups.firstIndex(where: { $0.id == baseKey }) {
+                if let idx = allGroups.firstIndex(where: { $0.id == restored.groupID }) {
                     if !allGroups[idx].variants.contains(where: { $0.url == restored.url }) {
                         allGroups[idx].variants.append(restored)
                         allGroups[idx].variants.sort { $0.kind < $1.kind }
                     }
                 } else {
-                    allGroups.append(ImageGroup(baseKey: baseKey, variants: [restored]))
-                    allGroups.sort { $0.baseKey.localizedStandardCompare($1.baseKey) == .orderedAscending }
+                    allGroups.append(ImageGroup(baseKey: baseKey, relativeFolder: relFolder, variants: [restored]))
+                    allGroups.sort { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
                 }
 
                 restoredRecords.append(record)
-                lastBaseKey = baseKey
+                lastBaseKey = restored.groupID
             }
 
             if let baseKey = lastBaseKey, filteredGroups.contains(where: { $0.id == baseKey }) {
